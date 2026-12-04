@@ -12,6 +12,7 @@ Full 4-layer zero-dependency bare-metal simulation & binary builder:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import math
 import os
 import struct
@@ -154,6 +155,30 @@ def calculate_vhd_chs(current_size_bytes: int) -> Tuple[int, int, int]:
 
     cylinders = min(0xFFFF, cylinders_times_heads // heads)
     return cylinders, heads, sectors_per_track
+
+
+def calculate_vhd_geometry(requested_bytes: int) -> Tuple[Tuple[int, int, int], int]:
+    """CHS geometry and current size, rounded UP so every requested byte is addressable.
+
+    Virtual PC and QEMU (for creator "fray") take the disk size from the CHS fields, so the current size is set
+    to cylinders * heads * sectors_per_track * 512. At the maximum geometry (65535/16/255) readers use the
+    current size field, which then stays the requested size. Mirrors calculateVhdGeometry in the JS module.
+    """
+    cylinders, heads, spt = calculate_vhd_chs(requested_bytes)
+    if (cylinders, heads, spt) == (65535, 16, 255):
+        return (cylinders, heads, spt), requested_bytes
+    per_cylinder = heads * spt * SECTOR_SIZE
+    cyl = (requested_bytes + per_cylinder - 1) // per_cylinder
+    if cyl > 65535:
+        return (65535, 16, 255), requested_bytes
+    return (cyl, heads, spt), cyl * per_cylinder
+
+
+def _addressable_disk_bytes(chs: Tuple[int, int, int], current_size: int) -> int:
+    if chs == (65535, 16, 255):
+        return current_size
+    chs_bytes = chs[0] * chs[1] * chs[2] * 512
+    return min(chs_bytes, current_size)
 
 
 class FraymusHardwareSingularity:
@@ -344,8 +369,8 @@ class FraymusHardwareSingularity:
     ) -> Tuple[bytes, Dict[str, object]]:
         if max_table_entries < 1:
             raise ValueError(f"max_table_entries must be >= 1, got {max_table_entries}")
-        if block_size < SECTOR_SIZE or block_size % SECTOR_SIZE != 0:
-            raise ValueError(f"block_size must be a positive multiple of 512, got {block_size}")
+        if block_size < SECTOR_SIZE or block_size % SECTOR_SIZE != 0 or block_size > 0x80000000:
+            raise ValueError(f"block_size must be a multiple of 512 between 512 and 2^31, got {block_size}")
         if len(unique_id) != 16:
             raise ValueError(f"unique_id must be 16 bytes, got {len(unique_id)}")
 
@@ -366,8 +391,12 @@ class FraymusHardwareSingularity:
             if len(data) > block_size:
                 raise ValueError(f"Block {idx} data ({len(data)} B) exceeds block_size ({block_size} B)")
 
+        requested_virtual_size = max_table_entries * block_size
+        (cylinders, heads, spt), total_virtual_size = calculate_vhd_geometry(requested_virtual_size)
+        bat_entries = -(-total_virtual_size // block_size)
+
         table_offset = 1536
-        bat_byte_size = _align_up(max_table_entries * 4, SECTOR_SIZE)
+        bat_byte_size = _align_up(bat_entries * 4, SECTOR_SIZE)
         first_data_offset = table_offset + bat_byte_size
         sectors_per_block = block_size // SECTOR_SIZE
         bitmap_padded_size = _align_up(math.ceil(sectors_per_block / 8), SECTOR_SIZE)
@@ -376,8 +405,6 @@ class FraymusHardwareSingularity:
         total_bytes = first_data_offset + len(allocated) * physical_span + SECTOR_SIZE
         vhd = bytearray(total_bytes)
 
-        total_virtual_size = max_table_entries * block_size
-        cylinders, heads, spt = calculate_vhd_chs(total_virtual_size)
 
         # Build 512B conectix footer
         footer = bytearray(SECTOR_SIZE)
@@ -392,18 +419,19 @@ class FraymusHardwareSingularity:
         # Build 1024B cxsparse dynamic header
         dyn = bytearray(1024)
         dyn[0:8] = b"cxsparse"
-        struct.pack_into(">QQIIII", dyn, 8, 0xFFFFFFFFFFFFFFFF, table_offset, 0x00010000, max_table_entries, block_size, 0)
+        struct.pack_into(">QQIIII", dyn, 8, 0xFFFFFFFFFFFFFFFF, table_offset, 0x00010000, bat_entries, block_size, 0)
         dyn_checksum = compute_ones_complement_checksum(dyn)
         struct.pack_into(">I", dyn, 36, dyn_checksum)
 
         vhd[0:SECTOR_SIZE] = footer
         vhd[SECTOR_SIZE:1536] = dyn
 
-        for i in range(max_table_entries):
+        for i in range(bat_entries):
             struct.pack_into(">I", vhd, table_offset + i * 4, VHD_UNALLOCATED_ENTRY)
 
         cursor = first_data_offset
         bat_map = []
+        block_sha256: Dict[int, str] = {}
         for idx, data in allocated:
             start_sector = cursor // SECTOR_SIZE
             struct.pack_into(">I", vhd, table_offset + idx * 4, start_sector)
@@ -411,11 +439,14 @@ class FraymusHardwareSingularity:
                 vhd[cursor + (s >> 3)] |= 1 << (7 - (s & 7))
             data_offset = cursor + bitmap_padded_size
             vhd[data_offset : data_offset + len(data)] = data
+            sha = hashlib.sha256(bytes(vhd[data_offset : data_offset + block_size])).hexdigest()
+            block_sha256[idx] = sha
             bat_map.append({
                 "bat_index": idx,
                 "start_sector": start_sector,
                 "byte_offset": cursor,
                 "data_offset": data_offset,
+                "sha256_hex": sha,
             })
             cursor += physical_span
 
@@ -424,21 +455,29 @@ class FraymusHardwareSingularity:
         meta = {
             "total_bytes": len(vhd),
             "virtual_bytes": total_virtual_size,
+            "requested_virtual_bytes": requested_virtual_size,
             "table_offset": table_offset,
             "bat_byte_size": bat_byte_size,
             "first_data_offset": first_data_offset,
             "first_data_sector": first_data_offset // SECTOR_SIZE,
-            "max_table_entries": max_table_entries,
+            "max_table_entries": bat_entries,
+            "requested_table_entries": max_table_entries,
             "block_size": block_size,
             "footer_checksum_hex": format_hex32(footer_checksum),
             "dynamic_header_checksum_hex": format_hex32(dyn_checksum),
             "chs": (cylinders, heads, spt),
             "bat_map": bat_map,
+            "block_sha256": block_sha256,
         }
         return bytes(vhd), meta
 
 
-def verify_dynamic_vhd_image(vhd: bytes) -> Dict[str, object]:
+def verify_dynamic_vhd_image(vhd: bytes, block_sha256: Optional[Mapping[int, str]] = None) -> Dict[str, object]:
+    """Same rules as verifyDynamicVhdImage in the JS module.
+
+    VHD has no checksum over data; a changed data byte is detected only when block_sha256
+    ({bat_index: sha256 hex}, e.g. meta["block_sha256"] from the builder) is passed.
+    """
     if len(vhd) < 1536 + SECTOR_SIZE * 2:
         return {"ok": False, "error": f"Image too small ({len(vhd)} bytes)"}
 
@@ -467,8 +506,16 @@ def verify_dynamic_vhd_image(vhd: bytes) -> Dict[str, object]:
     table_offset = struct.unpack_from(">Q", dyn, 16)[0]
     max_table_entries, block_size = struct.unpack_from(">II", dyn, 28)
     bat_byte_size = _align_up(max_table_entries * 4, SECTOR_SIZE)
-    if table_offset + bat_byte_size > len(vhd) - SECTOR_SIZE:
+    if table_offset < 1536 or table_offset + bat_byte_size > len(vhd) - SECTOR_SIZE:
         return {"ok": False, "error": "BAT extends beyond image bounds"}
+    if block_size < SECTOR_SIZE or block_size % SECTOR_SIZE != 0:
+        return {"ok": False, "error": f"Invalid block_size {block_size}"}
+
+    current_size = struct.unpack_from(">Q", footer, 48)[0]
+    chs = (struct.unpack_from(">H", footer, 56)[0], footer[58], footer[59])
+    disk_bytes = _addressable_disk_bytes(chs, current_size)
+    if max_table_entries * block_size < disk_bytes:
+        return {"ok": False, "error": f"BAT ({max_table_entries} x {block_size} B) is smaller than the disk ({disk_bytes} B)"}
 
     sectors_per_block = block_size // SECTOR_SIZE
     bitmap_padded_size = _align_up(math.ceil(sectors_per_block / 8), SECTOR_SIZE)
@@ -482,7 +529,38 @@ def verify_dynamic_vhd_image(vhd: bytes) -> Dict[str, object]:
         byte_offset = entry_sector * SECTOR_SIZE
         if byte_offset < table_offset + bat_byte_size or byte_offset + physical_span > len(vhd) - SECTOR_SIZE:
             return {"ok": False, "error": f"BAT[{i}] points out of bounds (sector {entry_sector})"}
+        if i * block_size >= disk_bytes:
+            return {"ok": False, "error": f"BAT[{i}] is beyond the {disk_bytes}-byte disk that CHS-based readers expose (unreachable)"}
         allocated.append({"bat_index": i, "start_sector": entry_sector, "byte_offset": byte_offset})
+
+    by_offset = sorted(allocated, key=lambda b: b["byte_offset"])
+    for prev, cur in zip(by_offset, by_offset[1:]):
+        if prev["byte_offset"] + physical_span > cur["byte_offset"]:
+            return {"ok": False, "error": f"BAT[{prev['bat_index']}] and BAT[{cur['bat_index']}] overlap on disk"}
+
+    for blk in allocated:
+        data_start = blk["byte_offset"] + bitmap_padded_size
+        written = 0
+        for s in range(sectors_per_block):
+            if (vhd[blk["byte_offset"] + (s >> 3)] >> (7 - (s & 7))) & 1:
+                written += 1
+                continue
+            sector = vhd[data_start + s * SECTOR_SIZE : data_start + (s + 1) * SECTOR_SIZE]
+            if any(sector):
+                return {"ok": False, "error": f"BAT[{blk['bat_index']}] sector {s} holds data but its bitmap bit is clear (readers see zeros)"}
+        blk["written_sectors"] = written
+
+    hashes_checked = 0
+    for key, hex_digest in (block_sha256 or {}).items():
+        idx = int(key)
+        blk = next((b for b in allocated if b["bat_index"] == idx), None)
+        if blk is None:
+            return {"ok": False, "error": f"BAT[{idx}] has an expected hash but is not allocated"}
+        data_start = blk["byte_offset"] + bitmap_padded_size
+        actual = hashlib.sha256(vhd[data_start : data_start + block_size]).hexdigest()
+        if actual != str(hex_digest).lower():
+            return {"ok": False, "error": f"BAT[{idx}] data SHA-256 mismatch (block contents changed)"}
+        hashes_checked += 1
 
     return {
         "ok": True,
@@ -490,7 +568,9 @@ def verify_dynamic_vhd_image(vhd: bytes) -> Dict[str, object]:
         "max_table_entries": max_table_entries,
         "block_size": block_size,
         "bitmap_padded_size": bitmap_padded_size,
+        "disk_bytes": disk_bytes,
         "allocated_blocks": allocated,
+        "block_hashes_checked": hashes_checked,
         "footer_checksum_hex": format_hex32(stored_footer_ck),
         "dynamic_header_checksum_hex": format_hex32(stored_dyn_ck),
     }

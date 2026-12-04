@@ -20,7 +20,10 @@ import {
   readVhdBlock,
   computeOnesComplementChecksum,
   formatHex32,
-  generateVhdlRtlSource
+  generateVhdlRtlSource,
+  calculateVhdChs,
+  calculateVhdGeometry,
+  sha256Hex
 } from "../src/hardware-singularity-core.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -107,14 +110,15 @@ test("Layer IV: Dynamic VHD builder preserves all 65536 bytes (zero 512B trailer
   }
 
   const { vhdBytes, metadata } = buildDynamicVhdImage(page, { timestamp: 0 });
-  assert.equal(metadata.firstDataSector, 19);
+  // BAT has 2049 entries (disk rounded up to a whole CHS geometry), so data starts at sector 20.
+  assert.equal(metadata.firstDataSector, 20);
   assert.equal(metadata.truncatedBytesPerSector, 0);
-  assert.equal(vhdBytes.length, 76288);
+  assert.equal(vhdBytes.length, 76800);
 
   const check = verifyDynamicVhdImage(vhdBytes);
   assert.equal(check.ok, true);
   assert.equal(check.allocatedBlocks.length, 1);
-  assert.equal(check.allocatedBlocks[0].startSector, 19);
+  assert.equal(check.allocatedBlocks[0].startSector, 20);
 
   const recovered = readVhdBlock(vhdBytes, 0);
   assert.deepEqual(recovered, page);
@@ -165,4 +169,156 @@ test("Repo parity: src/ <-> docs/ JS and python/ <-> docs/ Python copies match",
   const srcPy = fs.readFileSync(path.join(ROOT, "python", "hardware_singularity_core.py"), "utf8");
   const docsPy = fs.readFileSync(docsPyPath, "utf8");
   assert.equal(docsPy, srcPy);
+});
+
+// ---------------------------------------------------------------------------
+// Regression tests for the 2026-12-04 review.
+// ---------------------------------------------------------------------------
+
+function refreshFooter(vhd) {
+  // recompute the footer checksum and copy it to both ends
+  const f = vhd.slice(vhd.length - 512);
+  f.fill(0, 64, 68);
+  new DataView(f.buffer).setUint32(64, computeOnesComplementChecksum(f), false);
+  vhd.set(f, 0);
+  vhd.set(f, vhd.length - 512);
+}
+
+function refreshDynHeader(vhd) {
+  const d = vhd.slice(512, 1536);
+  d.fill(0, 36, 40);
+  new DataView(d.buffer).setUint32(36, computeOnesComplementChecksum(d), false);
+  vhd.set(d, 512);
+}
+
+test("Review: the disk size follows the CHS geometry and covers every requested block", () => {
+  const page = new Uint8Array(65536).fill(7);
+  const { vhdBytes, metadata } = buildDynamicVhdImage([{ batIndex: 0, data: page }, { batIndex: 2047, data: page }]);
+  const v = new DataView(vhdBytes.buffer);
+  const footerOff = vhdBytes.length - 512;
+  const cyl = v.getUint16(footerOff + 56, false), heads = vhdBytes[footerOff + 58], spt = vhdBytes[footerOff + 59];
+  const chsBytes = cyl * heads * spt * 512;
+  assert.equal(Number(v.getBigUint64(footerOff + 48, false)), chsBytes); // current size == CHS size
+  assert.equal(Number(v.getBigUint64(footerOff + 40, false)), chsBytes); // original size too
+  assert.ok(chsBytes >= 2048 * 65536);
+  assert.ok(2048 * 65536 <= chsBytes, "block 2047 ends inside the CHS disk");
+  assert.equal(metadata.requestedTableEntries, 2048);
+  assert.ok(metadata.maxTableEntries * 65536 >= chsBytes, "BAT covers the disk");
+  const check = verifyDynamicVhdImage(vhdBytes);
+  assert.equal(check.ok, true);
+  assert.equal(check.diskBytes, chsBytes);
+  assert.deepEqual(readVhdBlock(vhdBytes, 2047), page);
+
+  for (const req of [512, 65536, 3 * 1024 * 1024, 2 ** 30, 2 ** 40, 300 * 2 ** 30]) {
+    const g = calculateVhdGeometry(req);
+    const product = BigInt(g.chs.cylinders * g.chs.heads * g.chs.sectorsPerTrack) * 512n;
+    const max = g.chs.cylinders === 65535 && g.chs.heads === 16 && g.chs.sectorsPerTrack === 255;
+    if (max) assert.equal(g.currentSize, BigInt(req));
+    else { assert.equal(g.currentSize, product); assert.ok(product >= BigInt(req)); }
+  }
+});
+
+test("Review: a block beyond the CHS disk (the 1.0.0 layout) is reported unreachable", () => {
+  const page = new Uint8Array(65536).fill(1);
+  const { vhdBytes } = buildDynamicVhdImage([{ batIndex: 2047, data: page }]);
+  const vhd = new Uint8Array(vhdBytes);
+  // Rewrite the footer as 1.0.0 did: size 2048 * 64 KiB, CHS rounded down (963/16/17).
+  const chs = calculateVhdChs(2048 * 65536);
+  const f = vhd.length - 512;
+  const v = new DataView(vhd.buffer);
+  v.setBigUint64(f + 40, BigInt(2048 * 65536), false);
+  v.setBigUint64(f + 48, BigInt(2048 * 65536), false);
+  v.setUint16(f + 56, chs.cylinders, false);
+  vhd[f + 58] = chs.heads;
+  vhd[f + 59] = chs.sectorsPerTrack;
+  refreshFooter(vhd);
+  const r = verifyDynamicVhdImage(vhd);
+  assert.equal(r.ok, false);
+  assert.match(r.error, /BAT\[2047\] is beyond/);
+});
+
+test("Review: blockSize 2^32 is refused by the builder and blockSize 0 by the verifier", () => {
+  assert.throws(() => buildDynamicVhdImage([], { blockSize: 2 ** 32 }), RangeError);
+  const { vhdBytes } = buildDynamicVhdImage(buildLinearMemoryPage(DEFAULT_PAYLOAD));
+  const bad = new Uint8Array(vhdBytes);
+  new DataView(bad.buffer).setUint32(512 + 32, 0, false);
+  refreshDynHeader(bad);
+  assert.equal(verifyDynamicVhdImage(bad).ok, false);
+});
+
+test("Review: duplicate BAT entries, cleared bitmaps and (with hashes) changed data are detected", () => {
+  const page = new Uint8Array(65536);
+  page.set(new TextEncoder().encode("HELLO-VHD"), 0);
+  const base = buildDynamicVhdImage([{ batIndex: 0, data: page }, { batIndex: 1, data: page }]);
+  const md = base.metadata;
+  assert.equal(verifyDynamicVhdImage(base.vhdBytes, { blockSha256: md.blockSha256 }).ok, true);
+  assert.equal(verifyDynamicVhdImage(base.vhdBytes, { blockSha256: md.blockSha256 }).blockHashesChecked, 2);
+  assert.equal(md.blockSha256[0], sha256Hex(page));
+
+  const dup = new Uint8Array(base.vhdBytes);
+  const dv = new DataView(dup.buffer);
+  dv.setUint32(md.tableOffset + 4, dv.getUint32(md.tableOffset, false), false);
+  const rDup = verifyDynamicVhdImage(dup);
+  assert.equal(rDup.ok, false);
+  assert.match(rDup.error, /overlap/);
+
+  const nobm = new Uint8Array(base.vhdBytes);
+  nobm.fill(0, md.batMap[0].byteOffset, md.batMap[0].byteOffset + md.bitmapPaddedSize);
+  const rBm = verifyDynamicVhdImage(nobm);
+  assert.equal(rBm.ok, false);
+  assert.match(rBm.error, /bitmap bit is clear/);
+
+  // A cleared bit over an all-zero sector is legal (unwritten sector).
+  const partial = buildDynamicVhdImage(new Uint8Array(65536));
+  const pv = new Uint8Array(partial.vhdBytes);
+  pv[partial.metadata.batMap[0].byteOffset] = 0x7f;
+  const rPartial = verifyDynamicVhdImage(pv);
+  assert.equal(rPartial.ok, true);
+  assert.equal(rPartial.allocatedBlocks[0].writtenSectors, 127);
+
+  // VHD has no data checksum: a flipped data byte passes the structural check and is caught by the hashes.
+  const flip = new Uint8Array(base.vhdBytes);
+  flip[md.batMap[0].dataOffset] ^= 0xff;
+  assert.equal(verifyDynamicVhdImage(flip).ok, true);
+  const rFlip = verifyDynamicVhdImage(flip, { blockSha256: md.blockSha256 });
+  assert.equal(rFlip.ok, false);
+  assert.match(rFlip.error, /SHA-256 mismatch/);
+  assert.equal(verifyDynamicVhdImage(base.vhdBytes, { blockSha256: { 5: md.blockSha256[0] } }).ok, false);
+});
+
+test("Review: sha256Hex matches node:crypto", async () => {
+  const { createHash, randomBytes } = await import("node:crypto");
+  for (const n of [0, 1, 55, 56, 63, 64, 65, 119, 120, 1000, 65536]) {
+    const b = randomBytes(n);
+    assert.equal(sha256Hex(b), createHash("sha256").update(b).digest("hex"), `n=${n}`);
+  }
+});
+
+test("Review: QEMU exposes every requested block (skipped when qemu-img is absent)", (t) => {
+  const candidates = ["qemu-img", "C:/Program Files/qemu/qemu-img.exe"];
+  let qemu = null;
+  for (const c of candidates) {
+    try { execFileSync(c, ["--version"], { stdio: "ignore" }); qemu = c; break; } catch { /* not here */ }
+  }
+  if (!qemu) { t.skip("qemu-img not installed"); return; }
+  const page = new Uint8Array(65536);
+  for (let i = 0; i < page.length; i++) page[i] = (i * 31) & 0xff;
+  const { vhdBytes } = buildDynamicVhdImage([{ batIndex: 0, data: page }, { batIndex: 2047, data: page }]);
+  const dir = fs.mkdtempSync(path.join(ROOT, ".qemu-test-"));
+  try {
+    const vhdPath = path.join(dir, "t.vhd");
+    const rawPath = path.join(dir, "t.raw");
+    fs.writeFileSync(vhdPath, vhdBytes);
+    const info = JSON.parse(execFileSync(qemu, ["info", "--output=json", vhdPath], { encoding: "utf8" }));
+    assert.equal(info.format, "vpc");
+    assert.ok(info["virtual-size"] >= 2048 * 65536);
+    execFileSync(qemu, ["convert", "-f", "vpc", "-O", "raw", vhdPath, rawPath]);
+    const fd = fs.openSync(rawPath, "r");
+    const got = Buffer.alloc(65536);
+    fs.readSync(fd, got, 0, 65536, 2047 * 65536);
+    fs.closeSync(fd);
+    assert.deepEqual(new Uint8Array(got), page);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
