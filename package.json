@@ -1,6 +1,6 @@
 {
   "name": "@eyeoverthink/wasm-vhd-silicon",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "Zero-dependency IEEE VHDL RTL silicon model, hand-assembled WebAssembly 1.0 binary compiler, 4-partition XOR slab engine, and spec-compliant Microsoft Dynamic VHD (vpc.c) builder and verifier.",
   "license": "Apache-2.0",

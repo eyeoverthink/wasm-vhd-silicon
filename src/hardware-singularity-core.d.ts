@@ -63,12 +63,16 @@ export interface DynamicVhdBuildResult {
   vhdBytes: Uint8Array;
   metadata: {
     totalBytes: number;
+    /** Disk size: requested size rounded up to a whole CHS geometry. */
     virtualBytes: number;
+    requestedVirtualBytes: number;
     tableOffset: number;
     batByteSize: number;
     firstDataOffset: number;
     firstDataSector: number;
+    /** BAT entries written (covers virtualBytes; may be one more than requested). */
     maxTableEntries: number;
+    requestedTableEntries: number;
     blockSize: number;
     sectorsPerBlock: number;
     bitmapPaddedSize: number;
@@ -83,8 +87,16 @@ export interface DynamicVhdBuildResult {
       byteOffset: number;
       dataOffset: number;
       dataChecksumHex: string;
+      sha256Hex: string;
     }>;
+    /** SHA-256 of each allocated block, for verifyDynamicVhdImage(bytes, { blockSha256 }). VHD has no data checksum. */
+    blockSha256: Record<number, string>;
   };
+}
+
+export interface DynamicVhdVerifyOptions {
+  /** Expected SHA-256 (hex) per BAT index; the only way a changed data byte is detected. */
+  blockSha256?: Record<number, string> | Map<number, string>;
 }
 
 export interface DynamicVhdVerifyResult {
@@ -95,7 +107,10 @@ export interface DynamicVhdVerifyResult {
   blockSize?: number;
   sectorsPerBlock?: number;
   bitmapPaddedSize?: number;
-  allocatedBlocks?: Array<{ batIndex: number; startSector: number; byteOffset: number }>;
+  /** Bytes a CHS-based reader (Virtual PC, QEMU) exposes. */
+  diskBytes?: number;
+  allocatedBlocks?: Array<{ batIndex: number; startSector: number; byteOffset: number; writtenSectors: number }>;
+  blockHashesChecked?: number;
   footerChecksumHex?: string;
   dynamicHeaderChecksumHex?: string;
 }
@@ -156,5 +171,10 @@ export function buildDynamicVhdImage(
     | Array<Uint8Array | { batIndex: number; data: Uint8Array }>,
   options?: DynamicVhdBuildOptions
 ): DynamicVhdBuildResult;
-export function verifyDynamicVhdImage(vhdInput: Uint8Array | ArrayBuffer): DynamicVhdVerifyResult;
+export function calculateVhdGeometry(requestedBytes: number | bigint): {
+  chs: { cylinders: number; heads: number; sectorsPerTrack: number };
+  currentSize: bigint;
+};
+export function sha256Hex(bytes: Uint8Array | ArrayBuffer | number[]): string;
+export function verifyDynamicVhdImage(vhdInput: Uint8Array | ArrayBuffer, options?: DynamicVhdVerifyOptions): DynamicVhdVerifyResult;
 export function readVhdBlock(vhdInput: Uint8Array | ArrayBuffer, batIndex?: number): Uint8Array;
