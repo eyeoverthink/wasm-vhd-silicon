@@ -151,12 +151,18 @@ test("Cross-language parity: Python and JS emit identical .wasm and .vhd binarie
   assert.equal(out.vhd, Buffer.from(jsVhd).toString("hex"));
 });
 
-test("Repo parity: src/ <-> docs/ JS and python/ <-> docs/ Python copies match", () => {
+test("Repo parity: src/ <-> docs/ JS and python/ <-> docs/ Python copies match", (t) => {
+  const docsJsPath = path.join(ROOT, "docs", "hardware-singularity-core.js");
+  const docsPyPath = path.join(ROOT, "docs", "hardware_singularity_core.py");
+  if (!fs.existsSync(docsJsPath) || !fs.existsSync(docsPyPath)) {
+    t.skip("docs/ not included in published npm tarball");
+    return;
+  }
   const srcJs = fs.readFileSync(path.join(ROOT, "src", "hardware-singularity-core.js"), "utf8");
-  const docsJs = fs.readFileSync(path.join(ROOT, "docs", "hardware-singularity-core.js"), "utf8");
+  const docsJs = fs.readFileSync(docsJsPath, "utf8");
   assert.equal(docsJs, srcJs);
 
   const srcPy = fs.readFileSync(path.join(ROOT, "python", "hardware_singularity_core.py"), "utf8");
-  const docsPy = fs.readFileSync(path.join(ROOT, "docs", "hardware_singularity_core.py"), "utf8");
+  const docsPy = fs.readFileSync(docsPyPath, "utf8");
   assert.equal(docsPy, srcPy);
 });

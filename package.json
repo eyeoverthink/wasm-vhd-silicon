@@ -16,6 +16,7 @@
     "src/",
     "python/hardware_singularity_core.py",
     "rtl/",
+    "test/",
     "README.md",
     "LICENSE"
   ],
