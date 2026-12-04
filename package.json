@@ -1,51 +1,51 @@
 {
-  "name": "@eyeoverthink/wasm-vhd-silicon",
-  "version": "1.0.0",
-  "type": "module",
-  "description": "Zero-dependency IEEE VHDL RTL silicon model, hand-assembled WebAssembly 1.0 binary compiler, 4-partition XOR slab engine, and spec-compliant Microsoft Dynamic VHD (vpc.c) builder and verifier.",
-  "license": "Apache-2.0",
-  "main": "./src/hardware-singularity-core.js",
-  "types": "./src/hardware-singularity-core.d.ts",
-  "exports": {
-    ".": {
-      "types": "./src/hardware-singularity-core.d.ts",
-      "import": "./src/hardware-singularity-core.js"
-    }
-  },
-  "files": [
-    "src/",
-    "python/hardware_singularity_core.py",
-    "rtl/",
-    "test/",
-    "README.md",
-    "LICENSE"
-  ],
-  "keywords": [
-    "wasm",
-    "webassembly",
-    "vhd",
-    "vhdl",
-    "vpc",
-    "silicon",
-    "web-workers",
-    "zero-dependency"
-  ],
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/eyeoverthink/wasm-vhd-silicon.git"
-  },
-  "homepage": "https://eyeoverthink.github.io/wasm-vhd-silicon/",
-  "bugs": {
-    "url": "https://github.com/eyeoverthink/wasm-vhd-silicon/issues"
-  },
-  "publishConfig": {
-    "access": "public"
-  },
-  "scripts": {
-    "test": "node --test test/core.test.js",
-    "test:py": "python -m unittest discover -s test -p \"test_*.py\" -v"
-  },
-  "engines": {
-    "node": ">=20.0.0"
-  }
+    "name":  "@eyeoverthink/wasm-vhd-silicon",
+    "version":  "1.0.1",
+    "type":  "module",
+    "description":  "Zero-dependency IEEE VHDL RTL silicon model, hand-assembled WebAssembly 1.0 binary compiler, 4-partition XOR slab engine, and spec-compliant Microsoft Dynamic VHD (vpc.c) builder and verifier.",
+    "license":  "Apache-2.0",
+    "main":  "./src/hardware-singularity-core.js",
+    "types":  "./src/hardware-singularity-core.d.ts",
+    "exports":  {
+                    ".":  {
+                              "types":  "./src/hardware-singularity-core.d.ts",
+                              "import":  "./src/hardware-singularity-core.js"
+                          }
+                },
+    "files":  [
+                  "src/",
+                  "python/hardware_singularity_core.py",
+                  "rtl/",
+                  "test/",
+                  "README.md",
+                  "LICENSE"
+              ],
+    "keywords":  [
+                     "wasm",
+                     "webassembly",
+                     "vhd",
+                     "vhdl",
+                     "vpc",
+                     "silicon",
+                     "web-workers",
+                     "zero-dependency"
+                 ],
+    "repository":  {
+                       "type":  "git",
+                       "url":  "git+https://github.com/eyeoverthink/wasm-vhd-silicon.git"
+                   },
+    "homepage":  "https://eyeoverthink.github.io/wasm-vhd-silicon/",
+    "bugs":  {
+                 "url":  "https://github.com/eyeoverthink/wasm-vhd-silicon/issues"
+             },
+    "publishConfig":  {
+                          "access":  "public"
+                      },
+    "scripts":  {
+                    "test":  "node --test test/core.test.js",
+                    "test:py":  "python -m unittest discover -s test -p \"test_*.py\" -v"
+                },
+    "engines":  {
+                    "node":  "\u003e=20.0.0"
+                }
 }
