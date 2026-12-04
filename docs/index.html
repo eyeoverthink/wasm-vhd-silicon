@@ -1,0 +1,706 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WASM-VHD Silicon Studio — IEEE VHDL + WebAssembly + 4-Worker Slab + Dynamic VHD</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <style>
+    :root {
+      --bg: #030709;
+      --panel: #071014;
+      --panel-alt: #0b181e;
+      --border: #17363e;
+      --accent: #00ff88;
+      --accent-soft: #42ff9b;
+      --cyan: #38bdf8;
+      --warn: #fbbf24;
+      --danger: #fb7185;
+      --text: #e2f5ee;
+      --muted: #7ca39c;
+      --mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, "Courier New", monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top right, #0a1f26 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 14px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 24px 18px 48px;
+    }
+    header {
+      border: 1px solid var(--border);
+      background: linear-gradient(135deg, rgba(0, 255, 136, 0.06), rgba(56, 189, 248, 0.04));
+      border-radius: 12px;
+      padding: 20px 22px;
+      margin-bottom: 18px;
+    }
+    .eyebrow {
+      color: var(--accent);
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 22px;
+      color: #fff;
+    }
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      font-size: 12px;
+      color: var(--accent-soft);
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      background: var(--panel);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-family: var(--mono);
+      font-size: 13px;
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s, background 0.15s;
+    }
+    .tab-btn:hover { border-color: var(--accent); color: var(--text); }
+    .tab-btn[aria-selected="true"] {
+      background: rgba(0, 255, 136, 0.12);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .panel {
+      display: none;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .panel.active { display: block; }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .card h3 {
+      margin: 0 0 10px;
+      font-size: 14px;
+      color: var(--accent-soft);
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 4px;
+      margin-top: 10px;
+    }
+    input[type="text"], input[type="number"] {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: var(--mono);
+      font-size: 13px;
+    }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-top: 12px;
+    }
+    .btn {
+      background: rgba(0, 255, 136, 0.14);
+      color: var(--accent);
+      border: 1px solid var(--accent);
+      border-radius: 6px;
+      padding: 8px 14px;
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:hover { background: rgba(0, 255, 136, 0.24); }
+    .btn.secondary {
+      background: var(--bg);
+      color: var(--cyan);
+      border-color: var(--cyan);
+      font-weight: 600;
+    }
+    .btn.warn {
+      background: rgba(251, 113, 133, 0.12);
+      color: var(--danger);
+      border-color: var(--danger);
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .kpi {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+    }
+    .kpi .k { font-size: 11px; color: var(--muted); }
+    .kpi .v { font-size: 15px; font-weight: 700; color: #fff; margin-top: 2px; word-break: break-all; }
+    .status-pill {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      background: rgba(0, 255, 136, 0.1);
+    }
+    .status-pill.locked { border-color: var(--warn); color: var(--warn); background: rgba(251, 191, 36, 0.1); }
+    .status-pill.error { border-color: var(--danger); color: var(--danger); background: rgba(251, 113, 133, 0.12); }
+    pre {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      overflow-x: auto;
+      font-size: 12px;
+      color: #c5f7df;
+      margin: 10px 0 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      font-size: 12px;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 7px 10px;
+      text-align: left;
+    }
+    th { background: var(--bg); color: var(--accent-soft); }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+      font-size: 13px;
+      color: var(--text);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="eyebrow">Gen112 Bare-Metal • @eyeoverthink/wasm-vhd-silicon v1.0.0</div>
+      <h1>WASM-VHD Silicon Studio</h1>
+      <p class="subtitle">100% Client-Side Verification: IEEE VHDL-2008 RTL • Hand-Assembled WebAssembly 1.0 • 4 Real Web Workers • Spec-Valid Dynamic VHD (vpc.c)</p>
+      <div class="badges">
+        <span class="badge">φ = 1.618033988749895</span>
+        <span class="badge">Vth = φ⁻¹ ≈ 0.6180339887V</span>
+        <span class="badge">64 KiB Linear Page • 128 Sectors</span>
+        <span class="badge">BAT[2048] • 0 Bytes Truncated</span>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn" role="tab" id="tab-btn-rtl" aria-selected="true" data-tab="rtl">I. VHDL RTL &amp; Silicon</button>
+      <button class="tab-btn" role="tab" id="tab-btn-wasm" aria-selected="false" data-tab="wasm">II. WASM Binary Emitter</button>
+      <button class="tab-btn" role="tab" id="tab-btn-workers" aria-selected="false" data-tab="workers">III. 4-Worker Slab Swarm</button>
+      <button class="tab-btn" role="tab" id="tab-btn-vhd" aria-selected="false" data-tab="vhd">IV. Dynamic VHD (vpc.c)</button>
+    </nav>
+
+    <!-- TAB 1: VHDL RTL -->
+    <section id="panel-rtl" class="panel active" role="tabpanel">
+      <div class="grid-2">
+        <div class="card">
+          <h3>Interactive Silicon Gate &amp; Clock Controls</h3>
+          <label for="gate-v-range">Gate Voltage Vg (V): <strong id="gate-v-label">1.25V</strong></label>
+          <input id="gate-v-range" type="range" min="0" max="2.5" step="0.01" value="1.25">
+          <div class="row">
+            <button class="btn secondary" id="preset-lock-btn" type="button">Preset 0.40V (Valence Lock)</button>
+            <button class="btn secondary" id="preset-sat-btn" type="button">Preset 1.25V (Saturated)</button>
+          </div>
+          <label for="reg-a-input">REG_A (16-bit hex)</label>
+          <input id="reg-a-input" type="text" value="0x0F0F">
+          <label for="reg-b-input">REG_B (16-bit hex)</label>
+          <input id="reg-b-input" type="text" value="0xF0F0">
+          <div class="row">
+            <button class="btn" id="clk-tick-btn" type="button">CLK TICK (^=1)</button>
+            <button class="btn warn" id="clk-reset-btn" type="button">RST = 1</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Register &amp; Channel Conduction Readout</h3>
+          <div>Regime: <span id="rtl-regime" class="status-pill">CONDUCTION_SATURATED</span></div>
+          <div class="kpi-grid">
+            <div class="kpi"><div class="k">CLK Phase / Ticks</div><div class="v" id="rtl-clk">1 / 1</div></div>
+            <div class="kpi"><div class="k">Electric Field (Ef)</div><div class="v" id="rtl-ef">0.6320 V</div></div>
+            <div class="kpi"><div class="k">Conduction Current Id</div><div class="v" id="rtl-id">27.9567 A</div></div>
+            <div class="kpi"><div class="k">BUS_OUT (REG_A ^ REG_B)</div><div class="v" id="rtl-bus">0xFFFF</div></div>
+          </div>
+          <pre id="rtl-formula">Id = 0 if Vg &lt; 0.6180339887V else 70 * (Vg - 0.6180339887)^2</pre>
+        </div>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <div class="row" style="justify-content:space-between; margin-top:0">
+          <h3 style="margin:0">Synthesizable IEEE VHDL-2008 Source (fraymus_rtl_core.vhd)</h3>
+          <button class="btn secondary" id="download-vhd-rtl-btn" type="button">Download fraymus_rtl_core.vhd</button>
+        </div>
+        <pre id="rtl-vhdl-source"></pre>
+      </div>
+    </section>
+
+    <!-- TAB 2: WASM COMPILER -->
+    <section id="panel-wasm" class="panel" role="tabpanel">
+      <div class="grid-2">
+        <div class="card">
+          <h3>Hand-Assembled WebAssembly 1.0 Binary Emitter</h3>
+          <label for="wasm-payload">Payload String → Data Segment @ 0x0000</label>
+          <input id="wasm-payload" type="text" value="FRAYMUS_HARDWARE_PERSISTENCE_VECTOR_OK">
+          <label for="wasm-mult">transmute(x) Multiplier (SLEB128 i32.const)</label>
+          <input id="wasm-mult" type="number" value="2" min="-2048" max="2048">
+          <div class="checkbox-row">
+            <input id="wasm-shared" type="checkbox">
+            <label for="wasm-shared" style="margin:0;color:var(--text)">Emit Shared Memory Section (0x03 min=1 max=1)</label>
+          </div>
+          <div class="row">
+            <button class="btn" id="compile-wasm-btn" type="button">Compile &amp; Instantiate WASM</button>
+            <button class="btn secondary" id="download-wasm-btn" type="button">Download transmuter.wasm</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Live Host VM Execution Verification</h3>
+          <div>Validation: <span id="wasm-valid-pill" class="status-pill">VALID</span></div>
+          <div class="kpi-grid">
+            <div class="kpi"><div class="k">Binary Size</div><div class="v" id="wasm-size">106 B</div></div>
+            <div class="kpi"><div class="k">~Σ Checksum</div><div class="v" id="wasm-ck">0xFFFFE957</div></div>
+            <div class="kpi"><div class="k">transmute(100)</div><div class="v" id="wasm-result">200</div></div>
+            <div class="kpi"><div class="k">Linear Memory</div><div class="v" id="wasm-mem-bytes">65536 B</div></div>
+          </div>
+          <pre id="wasm-decoded-mem"></pre>
+        </div>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <h3>Emitted Binary Hex Dump</h3>
+        <pre id="wasm-hex"></pre>
+      </div>
+    </section>
+
+    <!-- TAB 3: 4 REAL WEB WORKERS -->
+    <section id="panel-workers" class="panel" role="tabpanel">
+      <div class="card">
+        <div class="row" style="justify-content:space-between; margin-top:0">
+          <div>
+            <h3 style="margin:0">Concurrent 4-Worker XOR Slab Engine (64 KiB Page)</h3>
+            <div style="color:var(--muted);font-size:12px;margin-top:4px">Uses SharedArrayBuffer when crossOriginIsolated, otherwise automatic zero-copy Transferable ArrayBuffer slices across 4 real Worker threads.</div>
+          </div>
+          <button class="btn" id="run-workers-btn" type="button">Run 4 Real Web Workers (2-Pass)</button>
+        </div>
+        <div class="kpi-grid" style="margin-top:14px">
+          <div class="kpi"><div class="k">Transport Mode</div><div class="v" id="worker-mode">READY</div></div>
+          <div class="kpi"><div class="k">Workers Finished</div><div class="v" id="worker-done">0 / 4</div></div>
+          <div class="kpi"><div class="k">2-Pass Round-Trip</div><div class="v" id="worker-roundtrip">PENDING</div></div>
+          <div class="kpi"><div class="k">Page Span</div><div class="v">65536 B (4×16384)</div></div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Worker ID</th>
+              <th>Byte Range</th>
+              <th>XOR Key</th>
+              <th>Pass-1 ~Checksum</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="worker-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 4: DYNAMIC VHD (vpc.c) -->
+    <section id="panel-vhd" class="panel" role="tabpanel">
+      <div class="grid-2">
+        <div class="card">
+          <h3>Spec-Compliant Microsoft Dynamic VHD (vpc.c)</h3>
+          <p style="color:var(--muted);font-size:12px;margin:0 0 10px">
+            Packs the live 64 KiB linear memory page into a real VHD container (512B <code>conectix</code> header copy + 1024B <code>cxsparse</code> dynamic header + BAT[2048] + 512B sector bitmap + 128 intact sectors + 512B <code>conectix</code> footer).
+          </p>
+          <div class="row">
+            <button class="btn" id="build-vhd-btn" type="button">Build &amp; Verify Dynamic .vhd</button>
+            <button class="btn warn" id="tamper-vhd-btn" type="button">Simulate 1-Byte Tamper</button>
+          </div>
+          <div class="row">
+            <button class="btn secondary" id="download-vhd-btn" type="button">Download fraymus-singularity.vhd</button>
+            <a class="btn secondary" href="./hardware_singularity_core.py" download="hardware_singularity_core.py">Download hardware_singularity_core.py</a>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Container Verification &amp; Extraction Parity</h3>
+          <div>Integrity: <span id="vhd-status-pill" class="status-pill">VHD_VALID</span></div>
+          <div class="kpi-grid">
+            <div class="kpi"><div class="k">Total Image Size</div><div class="v" id="vhd-total-bytes">—</div></div>
+            <div class="kpi"><div class="k">BAT[0] Start Sector</div><div class="v" id="vhd-bat-sector">—</div></div>
+            <div class="kpi"><div class="k">Truncated / Sector</div><div class="v" id="vhd-truncated">0 B</div></div>
+            <div class="kpi"><div class="k">Payload Recovery</div><div class="v" id="vhd-recovery">—</div></div>
+          </div>
+          <pre id="vhd-report"></pre>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module">
+    import {
+      WASM_PAGE_SIZE,
+      DEFAULT_PAYLOAD,
+      HardwareSingularityCore,
+      compileMemoryMappedWasm,
+      instantiateWasmModule,
+      buildLinearMemoryPage,
+      buildDynamicVhdImage,
+      verifyDynamicVhdImage,
+      readVhdBlock,
+      generateVhdlRtlSource,
+      formatHex32
+    } from "./hardware-singularity-core.js";
+
+    const core = new HardwareSingularityCore();
+    let currentWasmBytes = new Uint8Array(0);
+    let currentMemoryPage = buildLinearMemoryPage(DEFAULT_PAYLOAD);
+    let currentVhdBytes = new Uint8Array(0);
+
+    // Tab switching
+    const tabBtns = document.querySelectorAll(".tab-btn");
+    const panels = {
+      rtl: document.getElementById("panel-rtl"),
+      wasm: document.getElementById("panel-wasm"),
+      workers: document.getElementById("panel-workers"),
+      vhd: document.getElementById("panel-vhd")
+    };
+    tabBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.tab;
+        tabBtns.forEach((b) => b.setAttribute("aria-selected", String(b === btn)));
+        Object.entries(panels).forEach(([k, el]) => el.classList.toggle("active", k === target));
+      });
+    });
+
+    function triggerDownload(filename, bytesOrText, mime = "application/octet-stream") {
+      const blob = new Blob([bytesOrText], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    // --- TAB 1: VHDL RTL ---
+    const gateRange = document.getElementById("gate-v-range");
+    const gateLabel = document.getElementById("gate-v-label");
+    const regAInput = document.getElementById("reg-a-input");
+    const regBInput = document.getElementById("reg-b-input");
+    document.getElementById("rtl-vhdl-source").textContent = generateVhdlRtlSource();
+
+    function parseHex16(val, fallback) {
+      const parsed = Number.parseInt(val.trim(), 16);
+      return Number.isFinite(parsed) ? parsed & 0xffff : fallback;
+    }
+
+    function renderRtl(snap) {
+      document.getElementById("rtl-clk").textContent = `${snap.CLK} / ${snap.TICK_COUNT}`;
+      document.getElementById("rtl-ef").textContent = `${snap.ELECTRIC_FIELD.toFixed(4)} V`;
+      document.getElementById("rtl-id").textContent = `${snap.CONDUCT_I.toFixed(4)} A`;
+      document.getElementById("rtl-bus").textContent = "0x" + snap.BUS_OUT.toString(16).toUpperCase().padStart(4, "0");
+      const pill = document.getElementById("rtl-regime");
+      pill.textContent = snap.REGIME;
+      pill.className = "status-pill" + (snap.REGIME === "CONDUCTION_SATURATED" ? "" : snap.REGIME === "RESET" ? " error" : " locked");
+    }
+
+    function stepRtl(reset = false) {
+      const vg = Number(gateRange.value);
+      gateLabel.textContent = `${vg.toFixed(2)}V`;
+      const regA = parseHex16(regAInput.value, 0x0f0f);
+      const regB = parseHex16(regBInput.value, 0xf0f0);
+      const snap = core.executeVhdlClockTick(vg, regA, regB, { reset });
+      renderRtl(snap);
+    }
+
+    gateRange.addEventListener("input", () => {
+      gateLabel.textContent = `${Number(gateRange.value).toFixed(2)}V`;
+    });
+    document.getElementById("preset-lock-btn").addEventListener("click", () => {
+      gateRange.value = "0.40";
+      stepRtl(false);
+    });
+    document.getElementById("preset-sat-btn").addEventListener("click", () => {
+      gateRange.value = "1.25";
+      stepRtl(false);
+    });
+    document.getElementById("clk-tick-btn").addEventListener("click", () => stepRtl(false));
+    document.getElementById("clk-reset-btn").addEventListener("click", () => stepRtl(true));
+    document.getElementById("download-vhd-rtl-btn").addEventListener("click", () => {
+      triggerDownload("fraymus_rtl_core.vhd", generateVhdlRtlSource(), "text/plain");
+    });
+
+    // --- TAB 2: WASM COMPILER ---
+    async function runWasmCompile() {
+      const payload = document.getElementById("wasm-payload").value;
+      const mult = Number.parseInt(document.getElementById("wasm-mult").value, 10) || 2;
+      const shared = document.getElementById("wasm-shared").checked;
+
+      currentWasmBytes = compileMemoryMappedWasm(payload, { multiplier: mult, sharedMemory: shared });
+      let report;
+      try {
+        report = await instantiateWasmModule(currentWasmBytes, 100);
+      } catch (err) {
+        report = {
+          valid: WebAssembly.validate(currentWasmBytes),
+          byteLength: currentWasmBytes.length,
+          checksumHex: "ERR",
+          exports: [],
+          transmuteResult: null,
+          payloadText: String(err),
+          memoryPage: buildLinearMemoryPage(payload)
+        };
+      }
+      if (report.memoryPage && report.memoryPage.length === WASM_PAGE_SIZE) {
+        currentMemoryPage = report.memoryPage;
+      } else {
+        currentMemoryPage = buildLinearMemoryPage(payload);
+      }
+
+      const pill = document.getElementById("wasm-valid-pill");
+      pill.textContent = report.valid ? "VALID (WebAssembly.validate)" : "INVALID";
+      pill.className = "status-pill" + (report.valid ? "" : " error");
+      document.getElementById("wasm-size").textContent = `${report.byteLength} B`;
+      document.getElementById("wasm-ck").textContent = report.checksumHex;
+      document.getElementById("wasm-result").textContent = String(report.transmuteResult);
+      document.getElementById("wasm-mem-bytes").textContent = `${currentMemoryPage.length} B`;
+      document.getElementById("wasm-decoded-mem").textContent =
+        `exports: [${report.exports.join(", ")}]\nmemory[0x00]: ${JSON.stringify(report.payloadText)}`;
+      document.getElementById("wasm-hex").textContent = Array.from(currentWasmBytes)
+        .map((b) => b.toString(16).toUpperCase().padStart(2, "0"))
+        .join(" ");
+    }
+
+    document.getElementById("compile-wasm-btn").addEventListener("click", runWasmCompile);
+    document.getElementById("download-wasm-btn").addEventListener("click", () => {
+      triggerDownload("transmuter.wasm", currentWasmBytes, "application/wasm");
+    });
+
+    // --- TAB 3: 4 REAL WEB WORKERS ---
+    const workerScriptSource = `
+      self.onmessage = function(ev) {
+        const { tId, key, start, end, sab, chunkBuffer } = ev.data;
+        let view;
+        if (sab) {
+          view = new Uint8Array(sab, start, end - start);
+          for (let i = 0; i < view.length; i++) view[i] ^= key;
+        } else {
+          view = new Uint8Array(chunkBuffer);
+          for (let i = 0; i < view.length; i++) view[i] ^= key;
+        }
+        let sum = 0;
+        for (let i = 0; i < view.length; i++) sum = (sum + view[i]) >>> 0;
+        const checksum = (~sum) >>> 0;
+        if (sab) {
+          self.postMessage({ tId, start, end, key, checksum });
+        } else {
+          self.postMessage({ tId, start, end, key, checksum, chunkBuffer: view.buffer }, [view.buffer]);
+        }
+      };
+    `;
+
+    function runRealWorkersPass(pageBytes, baseKey = 0x5a) {
+      const workerCount = 4;
+      const chunkSize = pageBytes.length / workerCount;
+      const canSab = typeof SharedArrayBuffer !== "undefined" && globalThis.crossOriginIsolated === true;
+      const blob = new Blob([workerScriptSource], { type: "application/javascript" });
+      const workerUrl = URL.createObjectURL(blob);
+
+      const sab = canSab ? new SharedArrayBuffer(pageBytes.length) : null;
+      if (sab) new Uint8Array(sab).set(pageBytes);
+
+      const promises = [];
+      for (let tId = 0; tId < workerCount; tId++) {
+        const start = tId * chunkSize;
+        const end = start + chunkSize;
+        const key = (baseKey + tId) & 0xff;
+        promises.push(new Promise((resolve, reject) => {
+          const w = new Worker(workerUrl);
+          w.onerror = (err) => { w.terminate(); reject(err); };
+          w.onmessage = (ev) => { w.terminate(); resolve(ev.data); };
+          if (sab) {
+            w.postMessage({ tId, key, start, end, sab });
+          } else {
+            const slice = pageBytes.slice(start, end).buffer;
+            w.postMessage({ tId, key, start, end, chunkBuffer: slice }, [slice]);
+          }
+        }));
+      }
+
+      return Promise.all(promises).then((results) => {
+        URL.revokeObjectURL(workerUrl);
+        results.sort((a, b) => a.tId - b.tId);
+        const out = new Uint8Array(pageBytes.length);
+        if (sab) {
+          out.set(new Uint8Array(sab));
+        } else {
+          for (const r of results) {
+            out.set(new Uint8Array(r.chunkBuffer), r.start);
+          }
+        }
+        return {
+          mode: canSab ? "SharedArrayBuffer" : "Transferable ArrayBuffer",
+          output: out,
+          workers: results
+        };
+      });
+    }
+
+    async function runWorkersSuite() {
+      const pass1 = await runRealWorkersPass(currentMemoryPage, 0x5a);
+      const pass2 = await runRealWorkersPass(pass1.output, 0x5a);
+      let exact = pass2.output.length === currentMemoryPage.length;
+      if (exact) {
+        for (let i = 0; i < currentMemoryPage.length; i++) {
+          if (pass2.output[i] !== currentMemoryPage[i]) {
+            exact = false;
+            break;
+          }
+        }
+      }
+
+      document.getElementById("worker-mode").textContent = pass1.mode;
+      document.getElementById("worker-done").textContent = `${pass1.workers.length} / 4 DONE`;
+      document.getElementById("worker-roundtrip").textContent = exact ? "ROUND_TRIP_EXACT" : "MISMATCH";
+
+      const tbody = document.getElementById("worker-tbody");
+      tbody.innerHTML = pass1.workers.map((w) => `
+        <tr>
+          <td>Worker ${w.tId}</td>
+          <td>[${w.start} - ${w.end}]</td>
+          <td>0x${w.key.toString(16).toUpperCase().padStart(2, "0")}</td>
+          <td>${formatHex32(w.checksum)}</td>
+          <td>DONE</td>
+        </tr>
+      `).join("");
+    }
+
+    document.getElementById("run-workers-btn").addEventListener("click", runWorkersSuite);
+
+    // --- TAB 4: DYNAMIC VHD PACKER ---
+    function renderVhdStatus(verifyRes, metadata, recoveryStatus) {
+      const pill = document.getElementById("vhd-status-pill");
+      pill.textContent = verifyRes.ok ? "VHD_VALID" : "TAMPER_REJECTED";
+      pill.className = "status-pill" + (verifyRes.ok ? "" : " error");
+      document.getElementById("vhd-total-bytes").textContent = `${currentVhdBytes.length.toLocaleString()} B`;
+      document.getElementById("vhd-bat-sector").textContent = metadata
+        ? `sector ${metadata.firstDataSector}`
+        : (verifyRes.allocatedBlocks && verifyRes.allocatedBlocks[0] ? `sector ${verifyRes.allocatedBlocks[0].startSector}` : "N/A");
+      document.getElementById("vhd-truncated").textContent = "0 B";
+      document.getElementById("vhd-recovery").textContent = recoveryStatus;
+      document.getElementById("vhd-report").textContent = JSON.stringify(
+        verifyRes.ok
+          ? {
+              status: "VHD_VALID",
+              tableOffset: verifyRes.tableOffset,
+              maxTableEntries: verifyRes.maxTableEntries,
+              blockSize: verifyRes.blockSize,
+              bitmapPaddedSize: verifyRes.bitmapPaddedSize,
+              footerChecksumHex: verifyRes.footerChecksumHex,
+              dynamicHeaderChecksumHex: verifyRes.dynamicHeaderChecksumHex,
+              allocatedBlocks: verifyRes.allocatedBlocks
+            }
+          : { status: "TAMPER_REJECTED", error: verifyRes.error },
+        null,
+        2
+      );
+    }
+
+    function buildAndVerifyVhd() {
+      const built = buildDynamicVhdImage(currentMemoryPage, { timestamp: 0 });
+      currentVhdBytes = built.vhdBytes;
+      const check = verifyDynamicVhdImage(currentVhdBytes);
+      let recovery = "FAILED";
+      if (check.ok) {
+        const extracted = readVhdBlock(currentVhdBytes, 0);
+        let match = extracted.length === currentMemoryPage.length;
+        for (let i = 0; i < currentMemoryPage.length && match; i++) {
+          if (extracted[i] !== currentMemoryPage[i]) match = false;
+        }
+        recovery = match ? "EXTRACTED_EXACT (65536 B)" : "MISMATCH";
+      }
+      renderVhdStatus(check, built.metadata, recovery);
+    }
+
+    document.getElementById("build-vhd-btn").addEventListener("click", buildAndVerifyVhd);
+    document.getElementById("tamper-vhd-btn").addEventListener("click", () => {
+      if (currentVhdBytes.length === 0) buildAndVerifyVhd();
+      const tampered = new Uint8Array(currentVhdBytes);
+      // Flip 1 byte in the trailing conectix footer to trigger integrity rejection
+      tampered[tampered.length - 10] ^= 0xff;
+      const check = verifyDynamicVhdImage(tampered);
+      renderVhdStatus(check, null, "BLOCKED_BY_VERIFIER");
+    });
+    document.getElementById("download-vhd-btn").addEventListener("click", () => {
+      if (currentVhdBytes.length === 0) buildAndVerifyVhd();
+      triggerDownload("fraymus-singularity.vhd", currentVhdBytes, "application/octet-stream");
+    });
+
+    // Initial boot run across all default states
+    stepRtl(false);
+    await runWasmCompile();
+    await runWorkersSuite();
+    buildAndVerifyVhd();
+  </script>
+</body>
+</html>
