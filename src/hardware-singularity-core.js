@@ -458,6 +458,92 @@ export function calculateVhdChs(currentSizeBytes) {
   return { cylinders, heads, sectorsPerTrack };
 }
 
+/**
+ * Disk geometry and size for a requested capacity, rounded UP so that every requested byte is addressable.
+ * Readers such as Virtual PC and QEMU (for creator "fray") take the disk size from the CHS fields, not the
+ * "current size" field, so the current size is set to cylinders * heads * sectorsPerTrack * 512. Only at the
+ * maximum geometry (65535/16/255) do readers fall back to the current size field, which is then the request.
+ * @param {number|bigint} requestedBytes
+ * @returns {{ chs: { cylinders: number, heads: number, sectorsPerTrack: number }, currentSize: bigint }}
+ */
+export function calculateVhdGeometry(requestedBytes) {
+  const requested = BigInt(requestedBytes);
+  const chs = calculateVhdChs(requested);
+  const maxGeometry = { cylinders: 65535, heads: 16, sectorsPerTrack: 255 };
+  if (chs.cylinders === 65535 && chs.heads === 16 && chs.sectorsPerTrack === 255) {
+    return { chs, currentSize: requested };
+  }
+  const perCylinder = BigInt(chs.heads * chs.sectorsPerTrack * SECTOR_SIZE);
+  const cylinders = (requested + perCylinder - 1n) / perCylinder;
+  if (cylinders > 65535n) return { chs: maxGeometry, currentSize: requested };
+  return {
+    chs: { cylinders: Number(cylinders), heads: chs.heads, sectorsPerTrack: chs.sectorsPerTrack },
+    currentSize: cylinders * perCylinder
+  };
+}
+
+/** Bytes a CHS-based reader exposes for this footer (current size at the maximum geometry). */
+function addressableDiskBytes(chs, currentSize) {
+  if (chs.cylinders === 65535 && chs.heads === 16 && chs.sectorsPerTrack === 255) return currentSize;
+  const chsBytes = BigInt(chs.cylinders) * BigInt(chs.heads) * BigInt(chs.sectorsPerTrack) * 512n;
+  return chsBytes < currentSize ? chsBytes : currentSize;
+}
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]);
+
+/**
+ * Synchronous SHA-256 (FIPS 180-4), so the VHD builder and verifier can stay synchronous.
+ * @param {Uint8Array} bytes
+ * @returns {string} lowercase hex digest
+ */
+export function sha256Hex(bytes) {
+  const data = toUint8Array(bytes);
+  const bitLen = data.length * 8;
+  const padded = new Uint8Array(Math.ceil((data.length + 9) / 64) * 64);
+  padded.set(data);
+  padded[data.length] = 0x80;
+  const pv = new DataView(padded.buffer);
+  pv.setUint32(padded.length - 8, Math.floor(bitLen / 0x100000000), false);
+  pv.setUint32(padded.length - 4, bitLen >>> 0, false);
+  const h = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+  ]);
+  const w = new Uint32Array(64);
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = pv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (hh + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0; h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0;
+    h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0; h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + hh) >>> 0;
+  }
+  let hex = "";
+  for (let i = 0; i < 8; i++) hex += h[i].toString(16).padStart(8, "0");
+  return hex;
+}
+
 function alignUp(value, alignment) {
   return Math.ceil(value / alignment) * alignment;
 }
@@ -536,6 +622,10 @@ function buildVhdDynamicHeaderBytes({ maxTableEntries, blockSize, tableOffset })
  * Layer IV: Build a real Microsoft Dynamic VHD image with header copy, cxsparse dynamic header,
  * sector-aligned BAT, per-block sector bitmaps, full uncorrupted data spans, and trailing footer.
  * Zero payload bytes are overwritten by checksums.
+ * The disk size is rounded up to a whole CHS geometry so every requested block is addressable; the BAT may
+ * therefore hold one entry more than `maxTableEntries` (see metadata.requestedTableEntries).
+ * VHD has no checksum over data blocks: metadata.blockSha256 holds a SHA-256 per allocated block, which
+ * verifyDynamicVhdImage(bytes, { blockSha256 }) checks. Keep it outside the image (or sign it) if you need it.
  * @param {Uint8Array|ArrayBuffer|Map<number, Uint8Array>|Array<{batIndex: number, data: Uint8Array}|Uint8Array>} blocksInput
  * @param {{ maxTableEntries?: number, blockSize?: number, timestamp?: number, uniqueId?: Uint8Array }} [options]
  */
@@ -548,8 +638,8 @@ export function buildDynamicVhdImage(blocksInput, options = {}) {
   if (!Number.isInteger(maxTableEntries) || maxTableEntries < 1) {
     throw new RangeError(`maxTableEntries must be positive integer, got ${maxTableEntries}`);
   }
-  if (!Number.isInteger(blockSize) || blockSize < SECTOR_SIZE || blockSize % SECTOR_SIZE !== 0) {
-    throw new RangeError(`blockSize must be a positive multiple of 512, got ${blockSize}`);
+  if (!Number.isInteger(blockSize) || blockSize < SECTOR_SIZE || blockSize % SECTOR_SIZE !== 0 || blockSize > 0x80000000) {
+    throw new RangeError(`blockSize must be a multiple of 512 between 512 and 2^31, got ${blockSize}`);
   }
   if (uniqueId.length !== 16) {
     throw new RangeError(`uniqueId must be exactly 16 bytes, got ${uniqueId.length}`);
@@ -570,8 +660,17 @@ export function buildDynamicVhdImage(blocksInput, options = {}) {
     }
   }
 
+  // The disk size is rounded up to a whole CHS geometry (see calculateVhdGeometry), and the BAT is made long
+  // enough to cover it, so that every requested block lies inside the disk that readers expose.
+  const requestedVirtualSize = BigInt(maxTableEntries) * BigInt(blockSize);
+  const { chs, currentSize: totalVirtualSize } = calculateVhdGeometry(requestedVirtualSize);
+  const batEntries = Number((totalVirtualSize + BigInt(blockSize) - 1n) / BigInt(blockSize));
+  if (batEntries > 0xffffffff / 4) {
+    throw new RangeError(`Disk of ${totalVirtualSize} bytes needs ${batEntries} BAT entries, too many`);
+  }
+
   const tableOffset = 1536;
-  const batByteSize = alignUp(maxTableEntries * 4, SECTOR_SIZE);
+  const batByteSize = alignUp(batEntries * 4, SECTOR_SIZE);
   const firstDataOffset = tableOffset + batByteSize;
 
   const sectorsPerBlock = blockSize / SECTOR_SIZE;
@@ -583,8 +682,6 @@ export function buildDynamicVhdImage(blocksInput, options = {}) {
   const vhd = new Uint8Array(totalImageBytes);
   const vhdView = new DataView(vhd.buffer);
 
-  const totalVirtualSize = BigInt(maxTableEntries) * BigInt(blockSize);
-  const chs = calculateVhdChs(totalVirtualSize);
   const { footer, checksum: footerChecksum } = buildVhdFooterBytes({
     totalVirtualSize,
     chs,
@@ -592,7 +689,7 @@ export function buildDynamicVhdImage(blocksInput, options = {}) {
     uniqueId
   });
   const { dynamicHeader, checksum: dynamicHeaderChecksum } = buildVhdDynamicHeaderBytes({
-    maxTableEntries,
+    maxTableEntries: batEntries,
     blockSize,
     tableOffset
   });
@@ -602,12 +699,13 @@ export function buildDynamicVhdImage(blocksInput, options = {}) {
   vhd.set(dynamicHeader, SECTOR_SIZE);
 
   // 2. Initialize BAT entries to 0xFFFFFFFF
-  for (let i = 0; i < maxTableEntries; i++) {
+  for (let i = 0; i < batEntries; i++) {
     vhdView.setUint32(tableOffset + i * 4, VHD_UNALLOCATED_ENTRY, false);
   }
 
   // 3. Emit each allocated block: sector bitmap + exact full payload block
   const batMap = [];
+  const blockSha256 = {};
   let cursor = firstDataOffset;
   for (const [batIndex, data] of allocatedBlocks) {
     const startSector = cursor / SECTOR_SIZE;
@@ -623,13 +721,16 @@ export function buildDynamicVhdImage(blocksInput, options = {}) {
     // Write full payload right after padded bitmap without overwriting any payload byte
     const dataOffset = cursor + bitmapPaddedSize;
     vhd.set(data, dataOffset);
+    const sha = sha256Hex(vhd.subarray(dataOffset, dataOffset + blockSize));
+    blockSha256[batIndex] = sha;
 
     batMap.push({
       batIndex,
       startSector,
       byteOffset: cursor,
       dataOffset,
-      dataChecksumHex: formatHex32(computeOnesComplementChecksum(vhd.slice(dataOffset, dataOffset + blockSize)))
+      dataChecksumHex: formatHex32(computeOnesComplementChecksum(vhd.slice(dataOffset, dataOffset + blockSize))),
+      sha256Hex: sha
     });
 
     cursor += physicalBlockSpan;
@@ -643,11 +744,13 @@ export function buildDynamicVhdImage(blocksInput, options = {}) {
     metadata: {
       totalBytes: vhd.length,
       virtualBytes: Number(totalVirtualSize),
+      requestedVirtualBytes: Number(requestedVirtualSize),
       tableOffset,
       batByteSize,
       firstDataOffset,
       firstDataSector: firstDataOffset / SECTOR_SIZE,
-      maxTableEntries,
+      maxTableEntries: batEntries,
+      requestedTableEntries: maxTableEntries,
       blockSize,
       sectorsPerBlock,
       bitmapPaddedSize,
@@ -656,7 +759,8 @@ export function buildDynamicVhdImage(blocksInput, options = {}) {
       footerChecksumHex: formatHex32(footerChecksum),
       dynamicHeaderChecksumHex: formatHex32(dynamicHeaderChecksum),
       chs,
-      batMap
+      batMap,
+      blockSha256
     }
   };
 }
@@ -664,9 +768,17 @@ export function buildDynamicVhdImage(blocksInput, options = {}) {
 /**
  * Layer IV: Verify VHD header copy, cxsparse dynamic header, BAT bounds, sector bitmaps,
  * and trailing footer equality + all one's-complement checksums.
+ *
+ * Also checked: the block size; that the BAT covers the disk; that no allocated block lies beyond the disk
+ * size a CHS-based reader exposes; that no two BAT entries share or overlap a block; and that no sector
+ * holds data while its bitmap bit is clear (readers would return zeros for it).
+ *
+ * VHD itself has no checksum over data. A changed data byte is detected only when the caller passes
+ * `options.blockSha256` ({ [batIndex]: sha256 hex }, e.g. metadata.blockSha256 from the builder).
  * @param {Uint8Array|ArrayBuffer} vhdInput
+ * @param {{ blockSha256?: Record<number, string> | Map<number, string> }} [options]
  */
-export function verifyDynamicVhdImage(vhdInput) {
+export function verifyDynamicVhdImage(vhdInput, options = {}) {
   const vhd = toUint8Array(vhdInput);
   if (vhd.length < 1536 + SECTOR_SIZE * 2) {
     return { ok: false, error: `Image too small (${vhd.length} bytes)` };
@@ -688,8 +800,9 @@ export function verifyDynamicVhdImage(vhdInput) {
     }
   }
 
+  const footerView = new DataView(footer.buffer, footer.byteOffset, footer.byteLength);
   const footerCopyForChecksum = new Uint8Array(footer);
-  const storedFooterChecksum = new DataView(footer.buffer, footer.byteOffset, footer.byteLength).getUint32(64, false);
+  const storedFooterChecksum = footerView.getUint32(64, false);
   footerCopyForChecksum.fill(0, 64, 68);
   const expectedFooterChecksum = computeOnesComplementChecksum(footerCopyForChecksum);
   if (storedFooterChecksum !== expectedFooterChecksum) {
@@ -720,11 +833,18 @@ export function verifyDynamicVhdImage(vhdInput) {
   const maxTableEntries = dynView.getUint32(28, false);
   const blockSize = dynView.getUint32(32, false);
   const batByteSize = alignUp(maxTableEntries * 4, SECTOR_SIZE);
-  if (tableOffset + batByteSize > vhd.length - SECTOR_SIZE) {
+  if (tableOffset < 1536 || tableOffset + batByteSize > vhd.length - SECTOR_SIZE) {
     return { ok: false, error: "BAT extends beyond VHD image bounds" };
   }
   if (blockSize < SECTOR_SIZE || blockSize % SECTOR_SIZE !== 0) {
     return { ok: false, error: `Invalid blockSize ${blockSize}` };
+  }
+
+  const currentSize = footerView.getBigUint64(48, false);
+  const chs = { cylinders: footerView.getUint16(56, false), heads: footer[58], sectorsPerTrack: footer[59] };
+  const diskBytes = addressableDiskBytes(chs, currentSize);
+  if (BigInt(maxTableEntries) * BigInt(blockSize) < diskBytes) {
+    return { ok: false, error: `BAT (${maxTableEntries} x ${blockSize} B) is smaller than the disk (${diskBytes} B)` };
   }
 
   const sectorsPerBlock = blockSize / SECTOR_SIZE;
@@ -740,7 +860,65 @@ export function verifyDynamicVhdImage(vhdInput) {
     if (blockByteOffset < tableOffset + batByteSize || blockByteOffset + physicalBlockSpan > vhd.length - SECTOR_SIZE) {
       return { ok: false, error: `BAT[${i}] points out of bounds (sector ${entrySector})` };
     }
+    if (BigInt(i) * BigInt(blockSize) >= diskBytes) {
+      return {
+        ok: false,
+        error: `BAT[${i}] is beyond the ${diskBytes}-byte disk that CHS-based readers expose (unreachable)`
+      };
+    }
     allocatedIndices.push({ batIndex: i, startSector: entrySector, byteOffset: blockByteOffset });
+  }
+
+  // No two BAT entries may share or overlap a block on disk.
+  const byOffset = [...allocatedIndices].sort((a, b) => a.byteOffset - b.byteOffset);
+  for (let k = 1; k < byOffset.length; k++) {
+    if (byOffset[k - 1].byteOffset + physicalBlockSpan > byOffset[k].byteOffset) {
+      return {
+        ok: false,
+        error: `BAT[${byOffset[k - 1].batIndex}] and BAT[${byOffset[k].batIndex}] overlap on disk`
+      };
+    }
+  }
+
+  // A sector whose bitmap bit is clear reads as zeros; data stored there would be silently lost.
+  for (const blk of allocatedIndices) {
+    const dataStart = blk.byteOffset + bitmapPaddedSize;
+    let written = 0;
+    for (let s = 0; s < sectorsPerBlock; s++) {
+      const bit = (vhd[blk.byteOffset + (s >> 3)] >> (7 - (s & 7))) & 1;
+      if (bit) {
+        written++;
+        continue;
+      }
+      const sectorStart = dataStart + s * SECTOR_SIZE;
+      for (let j = sectorStart; j < sectorStart + SECTOR_SIZE; j++) {
+        if (vhd[j] !== 0) {
+          return {
+            ok: false,
+            error: `BAT[${blk.batIndex}] sector ${s} holds data but its bitmap bit is clear (readers see zeros)`
+          };
+        }
+      }
+    }
+    blk.writtenSectors = written;
+  }
+
+  // Optional data hashes (VHD has no data checksum of its own).
+  const expected = options.blockSha256;
+  let blockHashesChecked = 0;
+  if (expected) {
+    const pairs = expected instanceof Map ? [...expected.entries()] : Object.entries(expected);
+    for (const [key, hex] of pairs) {
+      const idx = Number(key);
+      const blk = allocatedIndices.find((b) => b.batIndex === idx);
+      if (!blk) return { ok: false, error: `BAT[${idx}] has an expected hash but is not allocated` };
+      const dataStart = blk.byteOffset + bitmapPaddedSize;
+      const actual = sha256Hex(vhd.subarray(dataStart, dataStart + blockSize));
+      if (actual !== String(hex).toLowerCase()) {
+        return { ok: false, error: `BAT[${idx}] data SHA-256 mismatch (block contents changed)` };
+      }
+      blockHashesChecked++;
+    }
   }
 
   return {
@@ -750,7 +928,9 @@ export function verifyDynamicVhdImage(vhdInput) {
     blockSize,
     sectorsPerBlock,
     bitmapPaddedSize,
+    diskBytes: Number(diskBytes),
     allocatedBlocks: allocatedIndices,
+    blockHashesChecked,
     footerChecksumHex: formatHex32(storedFooterChecksum),
     dynamicHeaderChecksumHex: formatHex32(storedDynChecksum)
   };

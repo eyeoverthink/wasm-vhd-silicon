@@ -5,3 +5,4 @@ __pycache__/
 *.tgz
 .DS_Store
 Thumbs.db
+.qemu-test-*/

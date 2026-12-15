@@ -15,6 +15,7 @@ from hardware_singularity_core import (  # noqa: E402
     read_vhd_block,
     verify_dynamic_vhd_image,
 )
+import struct  # noqa: E402
 
 
 class TestHardwareSingularityCore(unittest.TestCase):
@@ -57,8 +58,8 @@ class TestHardwareSingularityCore(unittest.TestCase):
             page[idx : idx + 4] = bytes([0xCA, 0xFE, 0xBA, s & 0xFF])
 
         vhd, meta = core.build_dynamic_vhd_image(bytes(page))
-        self.assertEqual(meta["first_data_sector"], 19)
-        self.assertEqual(len(vhd), 76288)
+        self.assertEqual(meta["first_data_sector"], 20)
+        self.assertEqual(len(vhd), 76800)
         check = verify_dynamic_vhd_image(vhd)
         self.assertTrue(check["ok"])
         self.assertEqual(read_vhd_block(vhd, 0), bytes(page))
@@ -71,6 +72,53 @@ class TestHardwareSingularityCore(unittest.TestCase):
         self.assertEqual(extent["start_sector"], 19)
         self.assertEqual(len(extent["sectors"]), 128)  # type: ignore[arg-type]
         self.assertEqual(b"".join(extent["sectors"]), bytes(page))  # type: ignore[arg-type]
+
+
+    # Regression tests for the 2026-12-04 review.
+    def test_block_size_zero_is_rejected(self) -> None:
+        core = FraymusHardwareSingularity()
+        vhd, _ = core.build_dynamic_vhd_image(core.build_linear_memory_page(DEFAULT_PAYLOAD))
+        bad = bytearray(vhd)
+        struct.pack_into(">I", bad, 512 + 32, 0)
+        struct.pack_into(">I", bad, 512 + 36, 0)
+        struct.pack_into(">I", bad, 512 + 36, compute_ones_complement_checksum(bad[512:1536]))
+        self.assertFalse(verify_dynamic_vhd_image(bytes(bad))["ok"])
+        with self.assertRaises(ValueError):
+            core.build_dynamic_vhd_image(b"", block_size=2**32)
+
+    def test_geometry_covers_last_block(self) -> None:
+        core = FraymusHardwareSingularity()
+        page = bytes([7]) * WASM_PAGE_SIZE
+        vhd, meta = core.build_dynamic_vhd_image({0: page, 2047: page})
+        cyl, heads, spt = meta["chs"]  # type: ignore[misc]
+        chs_bytes = cyl * heads * spt * 512
+        self.assertEqual(meta["virtual_bytes"], chs_bytes)
+        self.assertGreaterEqual(chs_bytes, 2048 * WASM_PAGE_SIZE)
+        check = verify_dynamic_vhd_image(vhd)
+        self.assertTrue(check["ok"])
+        self.assertEqual(read_vhd_block(vhd, 2047), page)
+
+    def test_duplicate_bat_cleared_bitmap_and_hashes(self) -> None:
+        core = FraymusHardwareSingularity()
+        page = b"HELLO-VHD".ljust(WASM_PAGE_SIZE, b"\x00")
+        vhd, meta = core.build_dynamic_vhd_image({0: page, 1: page})
+        hashes = meta["block_sha256"]
+        self.assertTrue(verify_dynamic_vhd_image(vhd, hashes)["ok"])  # type: ignore[arg-type]
+
+        dup = bytearray(vhd)
+        t = meta["table_offset"]
+        dup[t + 4 : t + 8] = dup[t : t + 4]  # type: ignore[index,operator]
+        self.assertFalse(verify_dynamic_vhd_image(bytes(dup))["ok"])
+
+        nobm = bytearray(vhd)
+        off = meta["bat_map"][0]["byte_offset"]  # type: ignore[index]
+        nobm[off : off + 512] = bytes(512)
+        self.assertFalse(verify_dynamic_vhd_image(bytes(nobm))["ok"])
+
+        flip = bytearray(vhd)
+        flip[meta["bat_map"][0]["data_offset"]] ^= 0xFF  # type: ignore[index]
+        self.assertTrue(verify_dynamic_vhd_image(bytes(flip))["ok"])  # no data checksum in VHD
+        self.assertFalse(verify_dynamic_vhd_image(bytes(flip), hashes)["ok"])  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":
