@@ -2,6 +2,15 @@
 
 Zero-dependency four-layer hardware-to-disk toolchain (IEEE VHDL-2008 RTL + deterministic silicon model, hand-assembled WebAssembly 1.0 compiler, 4-worker parallel XOR slab engine, and spec-compliant Microsoft Dynamic VHD / `vpc.c` builder & integrity verifier) with matching JavaScript ESM and Python 3 implementations.
 
+<!-- status-2026-12-14:start -->
+## Current status (Dec 14, 2026)
+
+- **What it is:** A zero-dependency hardware-to-disk toolchain: VHDL RTL model, hand-assembled WebAssembly compiler, 4-worker XOR slab and a spec-valid Dynamic VHD builder and verifier.
+- **Live / maintained:** Live and maintained: https://eyeoverthink.github.io/wasm-vhd-silicon/
+- **Just merged:** #1, addressable disk size, stricter VHD verifier and optional block hashes (version 1.1.0, not published to npm).
+- **Open PRs pending:** None.
+<!-- status-2026-12-14:end -->
+
 **Live Interactive Studio:** https://eyeoverthink.github.io/wasm-vhd-silicon/
 
 ## Architecture & Hardening Fixes
