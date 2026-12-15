@@ -1,3 +1,7 @@
+<!-- status-badge:start -->
+[![Status: Maintained](https://img.shields.io/badge/status-Maintained-blue)](#current-status-dec-14-2026) [![ci.yml](https://github.com/eyeoverthink/wasm-vhd-silicon/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eyeoverthink/wasm-vhd-silicon/actions/workflows/ci.yml)
+<!-- status-badge:end -->
+
 # `@eyeoverthink/wasm-vhd-silicon`
 
 Zero-dependency four-layer hardware-to-disk toolchain (IEEE VHDL-2008 RTL + deterministic silicon model, hand-assembled WebAssembly 1.0 compiler, 4-worker parallel XOR slab engine, and spec-compliant Microsoft Dynamic VHD / `vpc.c` builder & integrity verifier) with matching JavaScript ESM and Python 3 implementations.
